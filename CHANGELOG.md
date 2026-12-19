@@ -35,6 +35,13 @@ no provider code or schema changed.
 
 ### Fixed
 
+#### Pulumi Registry schema version
+
+The root schema no longer declares a placeholder version, allowing the Pulumi
+Registry to use the release version when publishing future provider releases.
+Release archives no longer rewrite the schema; provider and SDK package versions
+continue to be set from the release tag.
+
 #### AVM components (`ResEnvironment`, `ResDlpPolicy`, `ResTenantSettings`, `ResDeploymentPipeline`): every `pulumi preview`/dry-run crashed with `Unsupported value type: ... Computed`
 
 Immediately after the fix above (released as v0.4.3) resolved the child-resource
