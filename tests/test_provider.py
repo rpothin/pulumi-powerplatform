@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
+import rpothin_powerplatform.provider as provider_module
 from pulumi.provider.experimental.provider import (
     GetSchemaRequest,
 )
@@ -27,7 +29,20 @@ class TestSchema:
         assert response.schema is not None
         schema = json.loads(response.schema)
         assert schema["name"] == "powerplatform"
-        assert schema["version"] == "0.0.0"
+        assert "version" not in schema
+
+    @pytest.mark.asyncio
+    async def test_get_schema_from_installed_plugin_layout(self, provider, tmp_path, monkeypatch):
+        source_schema = Path(__file__).resolve().parents[1] / "schema.json"
+        plugin_dir = tmp_path / "pulumi-resource-powerplatform"
+        package_dir = plugin_dir / "rpothin_powerplatform"
+        package_dir.mkdir(parents=True)
+        (plugin_dir / "schema.json").write_bytes(source_schema.read_bytes())
+        monkeypatch.setattr(provider_module, "__file__", str(package_dir / "provider.py"))
+
+        response = await provider.get_schema(GetSchemaRequest(version=0))
+        assert json.loads(response.schema) == json.loads(source_schema.read_text(encoding="utf-8"))
+        assert "version" not in json.loads(response.schema)
 
     @pytest.mark.asyncio
     async def test_schema_contains_environment_group(self, provider):

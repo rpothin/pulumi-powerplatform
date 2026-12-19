@@ -358,6 +358,21 @@ class TestIsolatedLoader:
 
 
 class TestDryRunMode:
+    def test_dry_run_does_not_add_absent_version(self, tmp_path, monkeypatch, capsys):
+        base = copy.deepcopy(_BASE_SCHEMA)
+        del base["version"]
+        tmp_schema = tmp_path / "schema.json"
+        tmp_schema.write_text(ms._dump_schema(base), encoding="utf-8")
+        generated = copy.deepcopy(_GENERATED_FRAGMENT)
+        generated["version"] = "9.9.9"
+        monkeypatch.setattr(ms, "SCHEMA_PATH", tmp_schema)
+        monkeypatch.setattr(ms, "load_components_isolated", lambda: [object])
+        monkeypatch.setattr(ms, "analyze_components", lambda _: generated)
+
+        assert ms.main(["--dry-run"]) == 0
+        assert "version" not in json.loads(capsys.readouterr().out)
+        assert "version" not in json.loads(tmp_schema.read_text(encoding="utf-8"))
+
     def test_dry_run_does_not_write(self, tmp_path, capsys):
         """--dry-run prints to stdout but does not write schema.json."""
         # Patch SCHEMA_PATH to a temporary file.
