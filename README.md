@@ -277,7 +277,7 @@ pulumi-powerplatform/
 ├── schema.json                      # Pulumi Package Schema
 ├── PulumiPlugin.yaml                # Plugin metadata
 ├── pyproject.toml                   # Python project config
-├── CONTRIBUTING.md                  # Contributor guide
+├── CONTRIBUTING.md                  # Contributor and maintainer guide
 └── README.md
 ```
 
@@ -325,9 +325,9 @@ pulumi-powerplatform/
 
 ## Contributing
 
-This project is maintained by its owner. Use [Discussions](https://github.com/rpothin/pulumi-powerplatform/discussions) for questions and ideas, and [Issues](https://github.com/rpothin/pulumi-powerplatform/issues) for actionable proposals. Community implementation pull requests are not invited; owner-authored and automated maintenance pull requests remain part of the project workflow. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+This project is maintained by its owner. Use [Discussions](https://github.com/rpothin/pulumi-powerplatform/discussions) for questions and ideas, and [Issues](https://github.com/rpothin/pulumi-powerplatform/issues) for actionable proposals. Community implementation pull requests are not invited; owner-authored and owner-authorized automated maintenance pull requests remain part of the project workflow, subject to the collaborator-only restriction. Do not report security vulnerabilities in public Issues or Discussions; use [private vulnerability reporting](https://github.com/rpothin/pulumi-powerplatform/security/advisories/new). See [CONTRIBUTING.md](CONTRIBUTING.md) for intake and maintainer workflow details.
 
-The project follows the [Contributor Covenant 3.0 Code of Conduct](CODE_OF_CONDUCT.md).
+The project's [Code of Conduct](CODE_OF_CONDUCT.md) is adapted from Contributor Covenant 3.0.
 
 ## License
 
