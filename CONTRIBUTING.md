@@ -1,6 +1,18 @@
 # Contributing to pulumi-powerplatform
 
-Thank you for your interest in contributing! This guide will help you get started.
+This guide explains how to propose ideas and how the owner develops and maintains the project.
+
+## Project direction and contribution intake
+
+This is an owner-maintained project. Use [Discussions](https://github.com/rpothin/pulumi-powerplatform/discussions) for questions, ideas, and early exploration. Use [Issues](https://github.com/rpothin/pulumi-powerplatform/issues) for actionable proposals; describe the problem, the expected outcome, and any relevant evidence so the owner can assess it.
+
+Community implementation pull requests are not invited. The repository currently restricts pull request creation to collaborators, so people without collaborator access cannot open one directly; this access restriction is not a judgment on a proposal. Owner-authored and owner-authorized automated maintenance pull requests remain part of the project workflow, subject to the same restriction. Opening a discussion or issue does not commit the owner to implement a proposal.
+
+Do not report security vulnerabilities in public Issues or Discussions. Use the repository's [private vulnerability reporting form](https://github.com/rpothin/pulumi-powerplatform/security/advisories/new) instead.
+
+Follow the [Code of Conduct](CODE_OF_CONDUCT.md) in all project spaces.
+
+The sections below document how the project is built and maintained. They are not an invitation to submit unsolicited implementation pull requests.
 
 ## Development Setup
 
@@ -52,7 +64,7 @@ provider/rpothin_powerplatform/
     └── client.py
 ```
 
-## Adding a New Resource
+## Maintainer Reference: Adding a New Resource
 
 1. **Create the handler** in `provider/rpothin_powerplatform/resources/my_resource.py`:
    - Implement `check()`, `diff()`, `create()`, `read()`, `update()` (or subset), `delete()`

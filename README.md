@@ -1,6 +1,6 @@
 # pulumi-powerplatform
 
-Community led Pulumi custom provider for Power Platform based on the [Microsoft Power Platform Management Python SDK](https://pypi.org/project/powerplatform-management/).
+Owner-maintained Pulumi custom provider for Power Platform based on the [Microsoft Power Platform Management Python SDK](https://pypi.org/project/powerplatform-management/).
 
 ## Overview
 
@@ -277,7 +277,7 @@ pulumi-powerplatform/
 ├── schema.json                      # Pulumi Package Schema
 ├── PulumiPlugin.yaml                # Plugin metadata
 ├── pyproject.toml                   # Python project config
-├── CONTRIBUTING.md                  # Contributor guide
+├── CONTRIBUTING.md                  # Contributor and maintainer guide
 └── README.md
 ```
 
@@ -325,7 +325,9 @@ pulumi-powerplatform/
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, testing, and how to add new resources.
+This project is maintained by its owner. Use [Discussions](https://github.com/rpothin/pulumi-powerplatform/discussions) for questions and ideas, and [Issues](https://github.com/rpothin/pulumi-powerplatform/issues) for actionable proposals. Community implementation pull requests are not invited; owner-authored and owner-authorized automated maintenance pull requests remain part of the project workflow, subject to the collaborator-only restriction. Do not report security vulnerabilities in public Issues or Discussions; use [private vulnerability reporting](https://github.com/rpothin/pulumi-powerplatform/security/advisories/new). See [CONTRIBUTING.md](CONTRIBUTING.md) for intake and maintainer workflow details.
+
+The project's [Code of Conduct](CODE_OF_CONDUCT.md) is adapted from Contributor Covenant 3.0.
 
 ## License
 
