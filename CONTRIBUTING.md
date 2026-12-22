@@ -2,6 +2,14 @@
 
 Thank you for your interest in contributing! This guide will help you get started.
 
+## Project direction and contribution intake
+
+This is an owner-maintained project. Use [Discussions](https://github.com/rpothin/pulumi-powerplatform/discussions) for questions, ideas, and early exploration. Use [Issues](https://github.com/rpothin/pulumi-powerplatform/issues) for actionable proposals; describe the problem, the expected outcome, and any relevant evidence so the owner can assess it.
+
+Community implementation pull requests are not invited. The repository currently restricts pull request creation to collaborators. Owner-authored and automated maintenance pull requests remain part of the project workflow. Opening a discussion or issue does not commit the owner to implement a proposal.
+
+Follow the [Code of Conduct](CODE_OF_CONDUCT.md) in all project spaces.
+
 ## Development Setup
 
 ```bash
