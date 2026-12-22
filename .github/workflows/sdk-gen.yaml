@@ -2,47 +2,28 @@ name: Generate Multi-Language SDKs
 
 on:
   pull_request:
-    types: [ready_for_review]
-  push:
-    branches: [main]
-    paths:
-      - 'schema.json'
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
 
 jobs:
   generate-sdks:
     runs-on: ubuntu-latest
-    if: github.actor != 'github-actions[bot]'
-    permissions:
-      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || '' }}
-
-      - name: Skip if PR is still a draft
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft == true
-        run: |
-          echo "PR is still a draft — skipping SDK generation."
-          exit 0
-
-      - name: Install Pulumi CLI
-        run: |
-          # Pin version to match regen-sdks.sh and sdk-sync-check for deterministic output.
-          curl -fsSL https://get.pulumi.com | sh -s -- --version 3.230.0
-          echo "$HOME/.pulumi/bin" >> $GITHUB_PATH
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
 
       - name: Detect whether schema.json changed
         id: schema_changed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE_SHA="${{ github.event.pull_request.base.sha }}"
-            MERGE_BASE=$(git merge-base "$BASE_SHA" HEAD)
-            CHANGED=$(git diff --name-only "$MERGE_BASE" HEAD)
-          else
-            CHANGED=$(git diff --name-only HEAD~1 HEAD)
-          fi
+          MERGE_BASE=$(git merge-base "$BASE_SHA" HEAD)
+          CHANGED=$(git diff --name-only "$MERGE_BASE" HEAD)
           echo "Changed files:"
           echo "$CHANGED"
           if echo "$CHANGED" | grep -q "^schema\.json$"; then
@@ -50,6 +31,13 @@ jobs:
           else
             echo "schema_changed=false" >> $GITHUB_OUTPUT
           fi
+
+      - name: Install Pulumi CLI
+        if: steps.schema_changed.outputs.schema_changed == 'true'
+        run: |
+          # Pin version to match regen-sdks.sh and sdk-sync-check for deterministic output.
+          curl -fsSL https://get.pulumi.com | sh -s -- --version 3.230.0
+          echo "$HOME/.pulumi/bin" >> $GITHUB_PATH
 
       - name: Generate SDKs
         if: steps.schema_changed.outputs.schema_changed == 'true'
@@ -93,22 +81,21 @@ jobs:
         if: steps.schema_changed.outputs.schema_changed == 'true'
         run: cd sdk/go/powerplatform && go build ./...
 
-      - name: Check if SDK files changed
+      - name: Prepare SDK patch
         if: steps.schema_changed.outputs.schema_changed == 'true'
         id: sdk_diff
-        run: |
-          if git diff --quiet sdk/nodejs sdk/go sdk/dotnet sdk/java sdk/python; then
-            echo "SDKs already up to date."
-            echo "sdk_changed=false" >> $GITHUB_OUTPUT
-          else
-            echo "sdk_changed=true" >> $GITHUB_OUTPUT
-          fi
+        run: bash scripts/create-sdk-patch.sh "$RUNNER_TEMP/sdk.patch" "$GITHUB_OUTPUT"
 
-      - name: Commit and push regenerated SDKs
-        if: steps.schema_changed.outputs.schema_changed == 'true' && steps.sdk_diff.outputs.sdk_changed == 'true'
+      - name: Upload SDK patch
+        if: steps.sdk_diff.outputs.sdk_changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: regenerated-sdk-patch
+          path: ${{ runner.temp }}/sdk.patch
+          if-no-files-found: error
+
+      - name: Require SDK patch on PR branch
+        if: steps.sdk_diff.outputs.sdk_changed == 'true'
         run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add sdk/nodejs sdk/go sdk/dotnet sdk/java sdk/python
-          git commit -m "chore: regenerate SDKs from schema.json [skip ci]"
-          git push
+          echo "::error::SDKs are out of date. Download regenerated-sdk-patch, apply sdk.patch to the PR head, and commit the changes."
+          exit 1

@@ -132,6 +132,12 @@ The GitHub Actions CI pipeline runs on every push and PR:
 - **Lint**: `ruff check` on provider and test code
 - **Test**: `pytest` across Python 3.10, 3.11, 3.12
 - **Schema validation**: Structural checks on `schema.json`
+- **SDK sync**: When a PR changes `schema.json`, SDK generation checks the PR
+  head. If regeneration produces changes, download the `regenerated-sdk-patch`
+  artifact, run `git apply --index sdk.patch` on the PR branch, review and
+  include the result in the schema-change commit as described in `AGENTS.md`,
+  then push the PR branch. The workflow never pushes to a branch.
+  The separate `sdk-sync-check` verifies the committed SDKs.
 
 ## Dependency Version Notes
 
