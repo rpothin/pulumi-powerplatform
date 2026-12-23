@@ -325,7 +325,7 @@ pulumi-powerplatform/
 
 ## Contributing
 
-This project is maintained by its owner. Use [Discussions](https://github.com/rpothin/pulumi-powerplatform/discussions) for questions and ideas, and [Issues](https://github.com/rpothin/pulumi-powerplatform/issues) for actionable proposals. Community implementation pull requests are not invited; owner-authored and owner-authorized automated maintenance pull requests remain part of the project workflow, subject to the collaborator-only restriction. Do not report security vulnerabilities in public Issues or Discussions; use [private vulnerability reporting](https://github.com/rpothin/pulumi-powerplatform/security/advisories/new). See [CONTRIBUTING.md](CONTRIBUTING.md) for intake and maintainer workflow details.
+This project is maintained by its owner. Use [Discussions](https://github.com/rpothin/pulumi-powerplatform/discussions) for questions and ideas, and [Issues](https://github.com/rpothin/pulumi-powerplatform/issues) for actionable proposals. Community implementation pull requests are not invited; owner-authored and owner-authorized automated maintenance pull requests remain part of the project workflow, subject to the collaborator-only restriction. Do not report security vulnerabilities in public Issues or Discussions; use [private vulnerability reporting](https://github.com/rpothin/pulumi-powerplatform/security/advisories/new). See [SECURITY.md](SECURITY.md) for the security policy and [CONTRIBUTING.md](CONTRIBUTING.md) for intake and maintainer workflow details.
 
 The project's [Code of Conduct](CODE_OF_CONDUCT.md) is adapted from Contributor Covenant 3.0.
 
