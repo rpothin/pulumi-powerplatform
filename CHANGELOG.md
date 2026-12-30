@@ -35,6 +35,20 @@ no provider code or schema changed.
 
 ### Fixed
 
+#### Provider archives for Windows, macOS and Linux ARM64 contained Linux x86-64 binaries
+
+Every provider archive was built on one Linux x86-64 runner, so the Windows,
+macOS and Linux ARM64 archives bundled native dependencies that can't load on
+those platforms. Each archive is now built on a native runner, checked for
+mismatched binaries, and smoke-tested with the Pulumi CLI before release.
+
+Linux ARM64 archives now ship without the authentication broker, which has no
+Linux ARM64 build. The provider never uses brokered authentication; client
+secret and `DefaultAzureCredential` authentication are unchanged.
+
+The release workflow now builds and verifies all artifacts before creating a tag
+or publishing, then publishes exactly the verified packages.
+
 #### Pulumi Registry schema version
 
 The root schema no longer declares a placeholder version, allowing the Pulumi

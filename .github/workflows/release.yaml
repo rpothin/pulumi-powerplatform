@@ -1,211 +1,393 @@
 name: Release
+run-name: Release ${{ inputs.mode }} ${{ inputs.version }}
+
+# Two-stage release:
+#   1. mode=build   builds every artifact from one commit, verifies it, and uploads a
+#                   checksummed release bundle. It never tags, releases or publishes.
+#   2. mode=publish takes the build run ID, verifies the bundle, then tags that commit
+#                   and publishes exactly those artifacts. Registry environments still
+#                   require approval.
+# Keep this file name and the pypi/npmjs/nuget/maven environment names: registry
+# trusted-publisher bindings reference them.
 
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "build: create and verify artifacts. publish: release a verified build."
+        required: true
+        type: choice
+        options: [build, publish]
+        default: build
       version:
         description: "Version to release (e.g. v0.1.0)"
         required: true
         type: string
+      ref:
+        description: "build only: commit SHA or branch to build (defaults to the selected branch)"
+        required: false
+        type: string
+        default: ""
+      build_run_id:
+        description: "publish only: run ID of a successful build-mode run for this version"
+        required: false
+        type: string
+        default: ""
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
 
 env:
   PROVIDER_NAME: powerplatform
   PYTHON_VERSION: "3.11"
+  PULUMI_VERSION: "3.283.0"
+  BUNDLE_ARTIFACT: release-bundle
 
 jobs:
-  validate-version:
-    name: Validate version input
+  # ---------------------------------------------------------------------------
+  # Build mode
+  # ---------------------------------------------------------------------------
+  validate:
+    name: Validate version and commit
+    if: inputs.mode == 'build'
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.check.outputs.version }}
-    steps:
-      - name: Check version format and progression
-        id: check
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VERSION="${{ github.event.inputs.version }}"
-
-          # Validate format: must be vX.Y.Z
-          if ! echo "$VERSION" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::Version '$VERSION' does not match the required format vX.Y.Z (e.g. v0.1.0)"
-            exit 1
-          fi
-
-          # Check version progression against the latest existing release
-          LATEST=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName // ""')
-
-          if [ -n "$LATEST" ]; then
-            NEW="${VERSION#v}"
-            OLD="${LATEST#v}"
-
-            IFS='.' read -r NEW_MAJOR NEW_MINOR NEW_PATCH <<< "$NEW"
-            IFS='.' read -r OLD_MAJOR OLD_MINOR OLD_PATCH <<< "$OLD"
-
-            if [ "$NEW_MAJOR" -lt "$OLD_MAJOR" ] || \
-               ([ "$NEW_MAJOR" -eq "$OLD_MAJOR" ] && [ "$NEW_MINOR" -lt "$OLD_MINOR" ]) || \
-               ([ "$NEW_MAJOR" -eq "$OLD_MAJOR" ] && [ "$NEW_MINOR" -eq "$OLD_MINOR" ] && [ "$NEW_PATCH" -le "$OLD_PATCH" ]); then
-              echo "::error::New version '$VERSION' must be greater than the latest release '$LATEST'"
-              exit 1
-            fi
-          fi
-
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-  create-pre-release:
-    name: Create pre-release
-    runs-on: ubuntu-latest
-    needs: [validate-version]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Create tag
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "${{ needs.validate-version.outputs.version }}"
-          git push origin "${{ needs.validate-version.outputs.version }}"
-
-      - name: Create pre-release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "${{ needs.validate-version.outputs.version }}" \
-            --title "${{ needs.validate-version.outputs.version }}" \
-            --generate-notes \
-            --prerelease
-
-  build-provider:
-    name: Build provider plugin
-    runs-on: ubuntu-latest
-    needs: [validate-version, create-pre-release]
-    strategy:
-      matrix:
-        include:
-          - os: linux
-            arch: amd64
-          - os: linux
-            arch: arm64
-          - os: darwin
-            arch: amd64
-          - os: darwin
-            arch: arm64
-          - os: windows
-            arch: amd64
+      version: ${{ inputs.version }}
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.validate-version.outputs.version }}
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Resolve commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Check version is unused everywhere
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/check-release-version.sh "${{ inputs.version }}"
+
+  build-provider:
+    name: Build provider (${{ matrix.os }}-${{ matrix.arch }})
+    needs: [validate]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, arch: amd64, runner: ubuntu-latest }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { os: darwin, arch: amd64, runner: macos-15-intel }
+          - { os: darwin, arch: arm64, runner: macos-latest }
+          - { os: windows, arch: amd64, runner: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
 
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
-      - name: Substitute version in provider package
+      - uses: pulumi/actions@v7
+        with:
+          pulumi-version: ${{ env.PULUMI_VERSION }}
+
+      - name: Build plugin archive
         run: |
-          VERSION="${{ needs.validate-version.outputs.version }}"
-          VERSION="${VERSION#v}"
-          sed -i "s/0\.0\.0/$VERSION/g" pyproject.toml
-          sed -i "s/0\.0\.0/$VERSION/g" provider/rpothin_powerplatform/__main__.py
+          python scripts/release-artifacts.py build-provider \
+            --version "${{ needs.validate.outputs.version }}" \
+            --os "${{ matrix.os }}" --arch "${{ matrix.arch }}" --out dist
 
-      - name: Create plugin archive
+      - name: Smoke-test plugin archive
         run: |
-          VERSION="${{ needs.validate-version.outputs.version }}"
-          VERSION="${VERSION#v}"
-          ARCHIVE="pulumi-resource-${PROVIDER_NAME}-v${VERSION}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
+          python scripts/release-artifacts.py smoke-test dist/*.tar.gz \
+            --version "${{ needs.validate.outputs.version }}" \
+            --os "${{ matrix.os }}" --arch "${{ matrix.arch }}" --work "$RUNNER_TEMP/smoke"
 
-          # Create a self-contained directory with the provider
-          PLUGIN_DIR="pulumi-resource-${PROVIDER_NAME}"
-          mkdir -p "$PLUGIN_DIR"
-
-          # Install packages directly into plugin dir (no runtime pip needed)
-          python -m pip install --target "$PLUGIN_DIR" .
-          cp schema.json "$PLUGIN_DIR/"
-          cp PulumiPlugin.yaml "$PLUGIN_DIR/"
-
-          # Keep __main__.py (added for Pulumi CLI >= 3.231.0 compatibility)
-          printf '"""Plugin entry point for Pulumi Python language host."""\nfrom rpothin_powerplatform.__main__ import main\n\nif __name__ == "__main__":\n    main()\n' \
-            > "$PLUGIN_DIR/__main__.py"
-
-          # Simple PYTHONPATH-based venv shim (no pip at runtime)
-          mkdir -p "$PLUGIN_DIR/venv/bin"
-          printf '#!/usr/bin/env bash\nPLUGIN_DIR="$(cd "$(dirname "$0")/../.." && pwd)"\nPYTHONPATH="$PLUGIN_DIR${PYTHONPATH:+:$PYTHONPATH}" exec python3 "$@"\n' \
-            > "$PLUGIN_DIR/venv/bin/python3"
-          chmod +x "$PLUGIN_DIR/venv/bin/python3"
-          cp "$PLUGIN_DIR/venv/bin/python3" "$PLUGIN_DIR/venv/bin/python"
-          chmod +x "$PLUGIN_DIR/venv/bin/python"
-
-          # Wrapper script using PYTHONPATH (no venv)
-          printf '#!/usr/bin/env bash\nSCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"\nPYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" exec python -m rpothin_powerplatform "$@"\n' \
-            > "$PLUGIN_DIR/pulumi-resource-${PROVIDER_NAME}"
-          chmod +x "$PLUGIN_DIR/pulumi-resource-${PROVIDER_NAME}"
-
-          if [ "${{ matrix.os }}" = "windows" ]; then
-            printf '@echo off\r\nset SCRIPT_DIR=%%~dp0\r\nset PYTHONPATH=%%SCRIPT_DIR%%;%%PYTHONPATH%%\r\npython -m rpothin_powerplatform %%*\r\n' \
-              > "$PLUGIN_DIR/pulumi-resource-${PROVIDER_NAME}.cmd"
-          fi
-
-          tar -czf "$ARCHIVE" "$PLUGIN_DIR"
-          echo "ARCHIVE=$ARCHIVE" >> $GITHUB_ENV
+      - name: Inspect plugin archive
+        run: python scripts/release-artifacts.py inspect dist
 
       - uses: actions/upload-artifact@v4
         with:
           name: provider-${{ matrix.os }}-${{ matrix.arch }}
-          path: ${{ env.ARCHIVE }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  build-sdks:
+    name: Build SDK packages
+    needs: [validate]
+    runs-on: ubuntu-latest
+    env:
+      OUT: ${{ github.workspace }}/out
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.x"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            11
+            17
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sdk/go/powerplatform/go.mod
+          cache: false
+
+      - name: Resolve package version
+        run: |
+          VERSION="${{ needs.validate.outputs.version }}"
+          echo "PACKAGE_VERSION=${VERSION#v}" >> "$GITHUB_ENV"
+
+      - name: Build Python SDK
+        working-directory: sdk/python
+        run: |
+          pip install build
+          sed -i "s/\${VERSION}/$PACKAGE_VERSION/" pyproject.toml
+          python -m build --outdir "$OUT/python"
+
+      - name: Build Node.js SDK
+        working-directory: sdk/nodejs
+        run: |
+          sed -i "s/\${VERSION}/$PACKAGE_VERSION/" package.json
+          python3 ../../scripts/normalize-nodejs-sdk.py .
+          npm install
+          npm run build
+          cp package.json bin/package.json
+          mkdir -p "$OUT/nodejs"
+          npm pack --pack-destination "$OUT/nodejs"
+
+      - name: Build .NET SDK
+        working-directory: sdk/dotnet
+        run: |
+          echo "$PACKAGE_VERSION" > version.txt
+          dotnet build Pulumi.Powerplatform.csproj --configuration Release /p:Version="$PACKAGE_VERSION"
+          dotnet pack Pulumi.Powerplatform.csproj --configuration Release /p:Version="$PACKAGE_VERSION" \
+            --no-build --output "$OUT/dotnet"
+
+      - name: Build Java SDK (unsigned local Maven repository)
+        working-directory: sdk/java
+        run: |
+          gradle publishToMavenLocal -Dmaven.repo.local="$OUT/java/m2" --stacktrace
+          find "$OUT/java" -name 'maven-metadata-local.xml' -delete
+
+      - name: Build Go SDK
+        working-directory: sdk/go/powerplatform
+        run: go build ./...
+
+      - name: Inspect SDK packages
+        run: python scripts/release-artifacts.py inspect "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-packages
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+
+  assemble:
+    name: Assemble release bundle
+    needs: [validate, build-provider, build-sdks]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: provider-*
+          merge-multiple: true
+          path: bundle/provider
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-packages
+          path: bundle/sdk
+
+      - name: Write manifest
+        run: |
+          python3 scripts/release-artifacts.py manifest bundle \
+            --version "${{ needs.validate.outputs.version }}" \
+            --sha "${{ needs.validate.outputs.sha }}" --out bundle/manifest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summarize
+        run: |
+          {
+            echo "## Release bundle ${{ needs.validate.outputs.version }}"
+            echo
+            echo "Commit: \`${{ needs.validate.outputs.sha }}\`"
+            echo
+            echo '```'
+            (cd bundle && find . -type f | sort)
+            echo '```'
+            echo
+            echo "Publish this exact build (dispatch from \`main\`):"
+            echo
+            echo '```'
+            echo "gh workflow run release.yaml --ref main -f mode=publish -f version=${{ needs.validate.outputs.version }} -f build_run_id=${{ github.run_id }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # Publish mode
+  # ---------------------------------------------------------------------------
+  verify-build:
+    name: Verify build run
+    if: inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ inputs.version }}
+      sha: ${{ steps.manifest.outputs.sha }}
+    steps:
+      - name: Check dispatch inputs
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "::error::Publish mode must be dispatched from main"
+            exit 1
+          fi
+          if ! [[ "${{ inputs.build_run_id }}" =~ ^[0-9]+$ ]]; then
+            echo "::error::build_run_id must be the numeric ID of a build-mode run"
+            exit 1
+          fi
+
+      - name: Check build run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUN=$(gh api "repos/${{ github.repository }}/actions/runs/${{ inputs.build_run_id }}")
+          PATH_=$(jq -r .path <<<"$RUN")
+          EVENT=$(jq -r .event <<<"$RUN")
+          CONCLUSION=$(jq -r .conclusion <<<"$RUN")
+          TITLE=$(jq -r .display_title <<<"$RUN")
+          echo "Build run: $TITLE ($EVENT, $CONCLUSION, $PATH_)"
+          [ "$PATH_" = ".github/workflows/release.yaml" ] || { echo "::error::Run is not from release.yaml"; exit 1; }
+          [ "$EVENT" = "workflow_dispatch" ] || { echo "::error::Run was not manually dispatched"; exit 1; }
+          [ "$CONCLUSION" = "success" ] || { echo "::error::Build run did not succeed"; exit 1; }
+          [ "$TITLE" = "Release build ${{ inputs.version }}" ] || { echo "::error::Run is not a build of ${{ inputs.version }}"; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: bundle
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify bundle checksums
+        run: |
+          python3 scripts/release-artifacts.py verify-manifest bundle \
+            --manifest bundle/manifest.json --version "${{ inputs.version }}"
+
+      - name: Check built commit is on main
+        id: manifest
+        run: |
+          SHA=$(jq -r .sha bundle/manifest.json)
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::Built commit $SHA is not on main"
+            exit 1
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Check version is unused everywhere
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/check-release-version.sh "${{ inputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: bundle/
+          if-no-files-found: error
+
+  create-pre-release:
+    name: Create pre-release
+    needs: [verify-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Tag built commit and create pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ needs.verify-build.outputs.version }}" \
+            --repo "${{ github.repository }}" \
+            --target "${{ needs.verify-build.outputs.sha }}" \
+            --title "${{ needs.verify-build.outputs.version }}" \
+            --generate-notes \
+            --prerelease
 
   publish-sdk-pypi:
     name: Publish Python SDK to PyPI
     runs-on: ubuntu-latest
-    needs: [validate-version, build-provider]
+    needs: [verify-build, create-pre-release]
     permissions:
       id-token: write
     environment:
       name: pypi
       url: https://pypi.org/project/rpothin-powerplatform/
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ needs.validate-version.outputs.version }}
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: Install build tools
-        run: pip install build
-
-      - name: Set package version
-        working-directory: sdk/python
-        run: |
-          VERSION="${{ needs.validate-version.outputs.version }}"
-          VERSION="${VERSION#v}"
-          sed -i "s/\${VERSION}/$VERSION/" pyproject.toml
-
-      - name: Build SDK package
-        working-directory: sdk/python
-        run: python -m build
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: bundle
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages-dir: sdk/python/dist/
+          packages-dir: bundle/sdk/python/
+          skip-existing: true
 
   publish-npm:
     name: Publish Node.js SDK to npm
     runs-on: ubuntu-latest
-    needs: [validate-version, build-provider]
+    needs: [verify-build, create-pre-release]
     permissions:
       id-token: write
     environment:
       name: npmjs
       url: https://www.npmjs.com/package/@rpothin/powerplatform
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ needs.validate-version.outputs.version }}
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: bundle
 
       - uses: actions/setup-node@v4
         with:
@@ -214,69 +396,33 @@ jobs:
       - name: Upgrade npm for OIDC Trusted Publishing support
         run: npm i -g npm@11.5.1
 
-      - name: Set package version
-        working-directory: sdk/nodejs
+      - name: Publish built tarball
         run: |
-          VERSION="${{ needs.validate-version.outputs.version }}"
-          VERSION="${VERSION#v}"
-          sed -i "s/\${VERSION}/$VERSION/" package.json
-
-      - name: Normalize Node.js SDK package.json
-        working-directory: sdk/nodejs
-        run: python3 ../../scripts/normalize-nodejs-sdk.py .
-
-      - name: Install, build, and publish
-        working-directory: sdk/nodejs
-        run: |
-          npm install
-          npm run build
-          cp package.json bin/package.json
-          npm publish --access public
+          VERSION="${{ needs.verify-build.outputs.version }}"
+          if npm view "@rpothin/powerplatform@${VERSION#v}" version >/dev/null 2>&1; then
+            echo "@rpothin/powerplatform@${VERSION#v} is already published; skipping."
+            exit 0
+          fi
+          npm publish bundle/sdk/nodejs/*.tgz --access public
 
   publish-nuget:
     name: Publish .NET SDK to NuGet
     runs-on: ubuntu-latest
-    needs: [validate-version, build-provider]
+    needs: [verify-build, create-pre-release]
     permissions:
       id-token: write   # required for OIDC token issuance
     environment:
       name: nuget
       url: https://www.nuget.org/packages/Rpothin.Powerplatform/
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ needs.validate-version.outputs.version }}
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: bundle
 
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.x"
-
-      - name: Set package version
-        working-directory: sdk/dotnet
-        run: |
-          VERSION="${{ needs.validate-version.outputs.version }}"
-          VERSION="${VERSION#v}"
-          echo "$VERSION" > version.txt
-
-      - name: Build SDK
-        working-directory: sdk/dotnet
-        run: |
-          VERSION="${{ needs.validate-version.outputs.version }}"
-          VERSION="${VERSION#v}"
-          dotnet build Pulumi.Powerplatform.csproj \
-            --configuration Release \
-            /p:Version="$VERSION"
-
-      - name: Pack SDK
-        working-directory: sdk/dotnet
-        run: |
-          VERSION="${{ needs.validate-version.outputs.version }}"
-          VERSION="${VERSION#v}"
-          dotnet pack Pulumi.Powerplatform.csproj \
-            --configuration Release \
-            /p:Version="$VERSION" \
-            --no-build \
-            --output nupkgs
 
       - name: NuGet login (OIDC → temp API key)
         uses: NuGet/login@v1
@@ -285,9 +431,8 @@ jobs:
           user: ${{ secrets.NUGET_USER }}
 
       - name: Publish to NuGet
-        working-directory: sdk/dotnet
         run: |
-          dotnet nuget push nupkgs/*.nupkg \
+          dotnet nuget push bundle/sdk/dotnet/*.nupkg \
             --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} \
             --source https://api.nuget.org/v3/index.json \
             --skip-duplicate
@@ -295,77 +440,112 @@ jobs:
   publish-go:
     name: Publish Go module tag
     runs-on: ubuntu-latest
-    needs: [validate-version, build-provider]
+    needs: [verify-build, create-pre-release]
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.validate-version.outputs.version }}
-
-      - name: Create Go module tag
+      - name: Create Go module tag at the built commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${{ needs.validate-version.outputs.version }}"
-          GO_TAG="sdk/go/powerplatform/${VERSION}"
-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          if git ls-remote --exit-code --tags origin "refs/tags/${GO_TAG}" >/dev/null 2>&1; then
+          GO_TAG="sdk/go/powerplatform/${{ needs.verify-build.outputs.version }}"
+          if gh api "repos/${{ github.repository }}/git/ref/tags/${GO_TAG}" --silent 2>/dev/null; then
             echo "Go module tag ${GO_TAG} already exists."
             exit 0
           fi
-
-          git tag "${GO_TAG}"
-          git push origin "${GO_TAG}"
+          gh api "repos/${{ github.repository }}/git/refs" \
+            -f ref="refs/tags/${GO_TAG}" -f sha="${{ needs.verify-build.outputs.sha }}"
 
   publish-java:
     name: Publish Java SDK to Maven Central
     runs-on: ubuntu-latest
-    needs: [validate-version, build-provider]
+    needs: [verify-build, create-pre-release]
     environment:
       name: maven
       url: https://central.sonatype.com/artifact/io.github.rpothin/powerplatform
     env:
-      PACKAGE_VERSION: ${{ needs.validate-version.outputs.version }}
       SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
       SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
       PUBLISH_REPO_USERNAME: ${{ secrets.PUBLISH_REPO_USERNAME }}
       PUBLISH_REPO_PASSWORD: ${{ secrets.PUBLISH_REPO_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ needs.validate-version.outputs.version }}
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: bundle
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: |
-            11
-            17
-
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Publish Java SDK
-        working-directory: sdk/java
+      - name: Check whether the version is already on Maven Central
+        id: existing
         run: |
-          export PACKAGE_VERSION="${PACKAGE_VERSION#v}"
-          gradle publishAggregationToCentralPortal --stacktrace
+          VERSION="${{ needs.verify-build.outputs.version }}"; VERSION="${VERSION#v}"
+          URL="https://repo.maven.apache.org/maven2/io/github/rpothin/powerplatform/$VERSION/powerplatform-$VERSION.pom"
+          if [ "$(curl -sS -o /dev/null -w '%{http_code}' "$URL")" = "200" ]; then
+            echo "Version $VERSION is already on Maven Central; skipping."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sign built artifacts and create the Central bundle
+        if: steps.existing.outputs.published != 'true'
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          # SIGNING_KEY is the ASCII-armored key Gradle's useInMemoryPgpKeys accepts;
+          # fall back to base64-encoded key material.
+          if ! printf '%s' "$SIGNING_KEY" | gpg --batch --import 2>/dev/null; then
+            printf '%s' "$SIGNING_KEY" | base64 -d | gpg --batch --import
+          fi
+          STAGING="$RUNNER_TEMP/central"
+          cp -R bundle/sdk/java/m2 "$STAGING"
+          cd "$STAGING"
+          find io -type f ! -name '*.asc' ! -name '*.md5' ! -name '*.sha1' | sort | while read -r FILE; do
+            printf '%s' "$SIGNING_PASSWORD" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+              --armor --detach-sign --output "$FILE.asc" "$FILE"
+            md5sum "$FILE" | cut -d' ' -f1 > "$FILE.md5"
+            sha1sum "$FILE" | cut -d' ' -f1 > "$FILE.sha1"
+          done
+          zip -qr "$RUNNER_TEMP/central-bundle.zip" io
+          unzip -l "$RUNNER_TEMP/central-bundle.zip"
+
+      - name: Upload to Central Portal and wait for validation
+        if: steps.existing.outputs.published != 'true'
+        run: |
+          VERSION="${{ needs.verify-build.outputs.version }}"
+          TOKEN=$(printf '%s:%s' "$PUBLISH_REPO_USERNAME" "$PUBLISH_REPO_PASSWORD" | base64 -w0)
+          echo "::add-mask::$TOKEN"
+          DEPLOYMENT=$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
+            -F "bundle=@$RUNNER_TEMP/central-bundle.zip" \
+            "https://central.sonatype.com/api/v1/publisher/upload?publishingType=AUTOMATIC&name=powerplatform-$VERSION")
+          echo "Deployment: $DEPLOYMENT"
+          for _ in $(seq 1 90); do
+            STATUS=$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
+              "https://central.sonatype.com/api/v1/publisher/status?id=$DEPLOYMENT")
+            STATE=$(jq -r .deploymentState <<<"$STATUS")
+            echo "State: $STATE"
+            case "$STATE" in
+              PUBLISHING|PUBLISHED) exit 0 ;;
+              FAILED) jq '.errors' <<<"$STATUS"; exit 1 ;;
+            esac
+            sleep 20
+          done
+          echo "::error::Deployment $DEPLOYMENT did not pass validation within 30 minutes"
+          exit 1
 
   promote-release:
     name: Promote release to latest
     runs-on: ubuntu-latest
-    needs: [validate-version, publish-sdk-pypi, publish-npm, publish-nuget, publish-go, publish-java]
+    needs: [verify-build, publish-sdk-pypi, publish-npm, publish-nuget, publish-go, publish-java]
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-          pattern: provider-*
-          merge-multiple: true
+          name: ${{ env.BUNDLE_ARTIFACT }}
+          path: bundle
 
       - name: Upload archives and promote release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${{ needs.validate-version.outputs.version }}"
-          gh release upload "$VERSION" artifacts/*.tar.gz --repo "${{ github.repository }}"
+          VERSION="${{ needs.verify-build.outputs.version }}"
+          gh release upload "$VERSION" bundle/provider/*.tar.gz --clobber --repo "${{ github.repository }}"
           gh release edit "$VERSION" --prerelease=false --latest --repo "${{ github.repository }}"
