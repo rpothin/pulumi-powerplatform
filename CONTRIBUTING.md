@@ -139,6 +139,45 @@ The GitHub Actions CI pipeline runs on every push and PR:
   then push the PR branch. The workflow never pushes to a branch.
   The separate `sdk-sync-check` verifies the committed SDKs.
 
+## Releasing
+
+Releases use `.github/workflows/release.yaml` in two stages. Don't rename the
+workflow file or the `pypi`, `npmjs`, `nuget` and `maven` environments: registry
+trusted publishing is bound to them.
+
+1. **Build** (no tag, release or publish):
+
+   ```bash
+   gh workflow run release.yaml --ref main -f mode=build -f version=vX.Y.Z
+   ```
+
+   The build fails if the version already exists as a tag or on any registry. It
+   builds each provider archive on a native runner (`ubuntu-latest`,
+   `ubuntu-24.04-arm`, `macos-15-intel`, `macos-latest`, `windows-latest`), rejects
+   native binaries for the wrong platform, and smoke-tests each extracted archive
+   with `pulumi package get-schema`. It also builds every SDK package, inspects
+   all packages for local config, test data and tenant identifiers, and uploads a
+   `release-bundle` artifact with a checksum manifest. The run summary shows the
+   publish command.
+
+2. **Publish** the verified build (dispatch from `main`):
+
+   ```bash
+   gh workflow run release.yaml --ref main -f mode=publish -f version=vX.Y.Z -f build_run_id=<build run ID>
+   ```
+
+   Publish mode checks the build run and its checksums, confirms the built commit
+   is on `main`, then tags that commit and publishes exactly those packages. Each
+   registry job still waits for its environment approval. Re-running a single
+   failed publish job is safe: each skips a version that is already published.
+
+> [!NOTE]
+> Linux ARM64 provider archives ship without the authentication broker
+> (`pymsalruntime` has no Linux ARM64 wheels). The provider doesn't use brokered
+> authentication; client secret and `DefaultAzureCredential` work as on other
+> platforms. `scripts/release-artifacts.py` builds the archives locally with the
+> same checks.
+
 ## Dependency Version Notes
 
 ### .NET (`sdk/dotnet/Rpothin.Powerplatform.csproj`)
