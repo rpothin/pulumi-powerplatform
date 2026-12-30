@@ -3,7 +3,10 @@
 import importlib.util
 import io
 import json
+import os
 import struct
+import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -166,6 +169,23 @@ class TestManifest:
         assert ra.verify_manifest(tmp_path, manifest, "v1.2.4") == [
             "manifest version v1.2.3 does not match requested version"
         ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shim")
+def test_venv_shim_does_not_resolve_to_itself_when_first_on_path(tmp_path):
+    bin_dir = tmp_path / "plugin" / "venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    shim = bin_dir / "python3"
+    shim.write_text(ra.VENV_SHIM, encoding="utf-8", newline="\n")
+    shim.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+
+    result = subprocess.run(
+        [str(shim), "-c", "import sys; print(sys.path[1])"], capture_output=True, text=True, env=env, timeout=30
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()).resolve() == (tmp_path / "plugin").resolve()
 
 
 def test_broker_placeholder_wheel_satisfies_msal_broker_range(tmp_path):

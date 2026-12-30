@@ -58,8 +58,13 @@ MAIN_PY = (
 )
 VENV_SHIM = (
     "#!/usr/bin/env bash\n"
-    'PLUGIN_DIR="$(cd "$(dirname "$0")/../.." && pwd)"\n'
-    'PYTHONPATH="$PLUGIN_DIR${PYTHONPATH:+:$PYTHONPATH}" exec python3 "$@"\n'
+    "# Pulumi puts this directory first on PATH; skip it so python3 doesn't resolve to this shim.\n"
+    'SELF_DIR="$(cd "$(dirname "$0")" && pwd)"\n'
+    'PLUGIN_DIR="$(cd "$SELF_DIR/../.." && pwd)"\n'
+    "PYTHON=\"$(PATH=\"$(printf '%s' \"$PATH\" | tr ':' '\\n' | grep -vxF \"$SELF_DIR\" | paste -sd: -)\" "
+    'command -v python3)"\n'
+    'if [ -z "$PYTHON" ]; then echo "python3 not found on PATH" >&2; exit 127; fi\n'
+    'PYTHONPATH="$PLUGIN_DIR${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" "$@"\n'
 )
 WRAPPER = (
     "#!/usr/bin/env bash\n"

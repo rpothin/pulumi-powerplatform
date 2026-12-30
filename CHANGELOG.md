@@ -49,6 +49,10 @@ secret and `DefaultAzureCredential` authentication are unchanged.
 The release workflow now builds and verifies all artifacts before creating a tag
 or publishing, then publishes exactly the verified packages.
 
+The archives' `venv/bin/python3` launcher no longer resolves to itself when Pulumi
+puts it first on `PATH`. Previously this caused endless recursion when Pulumi
+started the provider on macOS.
+
 #### Pulumi Registry schema version
 
 The root schema no longer declares a placeholder version, allowing the Pulumi
